@@ -1,6 +1,8 @@
 package barion
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 
 	"github.com/go-resty/resty/v2"
@@ -101,5 +103,47 @@ func TestGetPaymentState(t *testing.T) {
 	}
 	if res.PaymentID != "8a879c1fa4c9ea118bbd001dd8b71cc4" {
 		t.Fatalf("Paymentid should be given back")
+	}
+}
+
+func TestPaymentRequestKeepsCallbackURL(t *testing.T) {
+	c := resty.New()
+	httpmock.ActivateNonDefault(c.GetClient())
+	defer httpmock.DeactivateAndReset()
+
+	var sent PaymentRequest
+	httpmock.RegisterResponder("POST", "http://localhost/Payment/Start", func(r *http.Request) (*http.Response, error) {
+		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+			return nil, err
+		}
+		return httpmock.NewJsonResponse(200, map[string]string{"PaymentId": "31dfdaff269e4aa0b7a12e1c0cc2f933"})
+	})
+
+	client := NewClient("http://localhost", "xxx", c)
+	_, err := client.PaymentRequest(context.Background(), &PaymentRequest{CallbackURL: "https://shop.example.com/callback"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent.CallbackURL != "https://shop.example.com/callback" {
+		t.Fatalf("CallbackUrl sent as %q", sent.CallbackURL)
+	}
+}
+
+func TestGetPaymentStateAllowedFundingSources(t *testing.T) {
+	c := resty.New()
+	httpmock.ActivateNonDefault(c.GetClient())
+	defer httpmock.DeactivateAndReset()
+
+	response := httpmock.NewStringResponse(200, `{"PaymentId":"8a879c1fa4c9ea118bbd001dd8b71cc4","AllowedFundingSources":["All"]}`)
+	response.Header.Set("content-type", "application/json")
+	httpmock.RegisterResponder("GET", "http://localhost/Payment/GetPaymentState", httpmock.ResponderFromResponse(response))
+
+	client := NewClient("http://localhost", "xxx", c)
+	res, err := client.GetPaymentState(context.Background(), "8a879c1fa4c9ea118bbd001dd8b71cc4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AllowedFundingSources == nil || len(*res.AllowedFundingSources) != 1 {
+		t.Fatalf("AllowedFundingSources not decoded: %v", res.AllowedFundingSources)
 	}
 }
