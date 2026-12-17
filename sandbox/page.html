@@ -1,0 +1,88 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>go-barion sandbox</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.min.css"
+        integrity="sha384-L1dWfspMTHU/ApYnFiMz2QID/PlP1xCW9visvBdbEkOLkSSWsP6ZJWhPw6apiXxU" crossorigin="anonymous">
+</head>
+<body>
+<main class="container">
+  <nav><ul><li><strong><a href="/">go-barion sandbox</a></strong></li></ul></nav>
+  {{with .Message}}<article>{{.}}</article>{{end}}
+{{end}}
+
+{{define "foot"}}</main>
+</body>
+</html>{{end}}
+
+{{define "index"}}{{template "head" .}}
+  <article>
+    <header>Start a payment</header>
+    <form method="post" action="/start">
+      <fieldset class="grid">
+        <label>Type
+          <select name="type">
+            <option>Immediate</option>
+            <option>Reservation</option>
+            <option>DelayedCapture</option>
+          </select>
+        </label>
+        <label>Amount <input name="amount" value="1000" inputmode="decimal" required></label>
+        <label>Currency
+          <select name="currency">
+            <option>HUF</option>
+            <option>EUR</option>
+            <option>USD</option>
+            <option>CZK</option>
+          </select>
+        </label>
+      </fieldset>
+      <button>Start payment</button>
+    </form>
+  </article>
+
+  <h2>Payments</h2>
+  {{if .Payments}}
+  <table>
+    <thead><tr><th>Request</th><th>Payment id</th></tr></thead>
+    <tbody>
+      {{range .Payments}}<tr><td>{{.RequestID}}</td><td><a href="/payment/{{.ID}}">{{.ID}}</a></td></tr>{{end}}
+    </tbody>
+  </table>
+  {{else}}<p>None started in this session.</p>{{end}}
+
+  <h2>Callbacks</h2>
+  {{if .Events}}
+  <table>
+    <thead><tr><th>Received</th><th>Payment id</th><th>Status</th></tr></thead>
+    <tbody>
+      {{range .Events}}<tr><td>{{.At.Format "15:04:05"}}</td><td><a href="/payment/{{.PaymentID}}">{{.PaymentID}}</a></td><td>{{.Status}}</td></tr>{{end}}
+    </tbody>
+  </table>
+  {{else}}<p>None received. Barion can only reach <code>{{.BaseURL}}/callback</code> if that address is public; set <code>SANDBOX_URL</code> to a tunnel to see callbacks.</p>{{end}}
+{{template "foot"}}{{end}}
+
+{{define "payment"}}{{template "head" .}}
+  {{with .State}}
+  <article>
+    <header>{{.PaymentRequestID}} · <strong>{{.Status}}</strong></header>
+    <p>{{.PaymentType}} payment of {{.Total}} {{.Currency}} · <code>{{.PaymentID}}</code></p>
+    <div class="grid">
+      {{if eq .Status "Prepared" "Started"}}{{with $.GatewayURL}}<a role="button" href="{{.}}">Pay on Barion</a>{{end}}{{end}}
+      {{if eq .Status "Authorized"}}
+      <form method="post" action="/payment/{{.PaymentID}}/capture"><button>Capture</button></form>
+      <form method="post" action="/payment/{{.PaymentID}}/cancel"><button class="secondary">Cancel authorization</button></form>
+      {{end}}
+      {{if eq .Status "Reserved"}}<form method="post" action="/payment/{{.PaymentID}}/finish"><button>Finish reservation</button></form>{{end}}
+      {{if eq .Status "Succeeded"}}<form method="post" action="/payment/{{.PaymentID}}/refund"><button class="secondary">Refund</button></form>{{end}}
+      <a role="button" class="outline" href="/payment/{{.PaymentID}}">Refresh</a>
+    </div>
+  </article>
+  {{end}}
+  <details open>
+    <summary>Payment state</summary>
+    <pre><code>{{.Raw}}</code></pre>
+  </details>
+{{template "foot"}}{{end}}

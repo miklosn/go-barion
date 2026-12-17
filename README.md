@@ -28,6 +28,8 @@ Supported calls: `StartPayment`, `GetPaymentState`, `Capture`, `CancelAuthorizat
 
 Barion calls the `CallbackURL` of a payment whenever its state changes, passing only the payment id. `CallbackHandler` fetches the payment's state and hands it to your function. If your function returns an error the handler answers 500, so Barion sends the callback again; make the function safe to run more than once.
 
+Barion's sandbox answers 429 when the state of one payment is read more than about once every five seconds, so avoid polling `GetPaymentState` alongside the callback.
+
 ## Errors
 
 A request Barion rejects returns an `*barion.APIError` with the HTTP status and Barion's error codes:
@@ -46,5 +48,15 @@ if errors.As(err, &apiError) {
 ```sh
 BARION_POS_KEY=... BARION_PAYEE=shop-owner@example.com go test -run TestSandbox ./...
 ```
+
+## Sandbox UI
+
+[sandbox/](sandbox) is a small web app for trying the client by hand: start a payment, pay it on Barion's test gateway, then capture, finish, cancel or refund it.
+
+```sh
+BARION_POS_KEY=... BARION_PAYEE=shop-owner@example.com go run ./sandbox
+```
+
+It listens on `localhost:8080` (`SANDBOX_ADDR`). Barion can only deliver callbacks to a public address; set `SANDBOX_URL` to a tunnel pointing at the app to see them.
 
 Keep the POS key out of source control; pass it in from the environment or a secret manager.
