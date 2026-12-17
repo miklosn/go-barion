@@ -1,149 +1,255 @@
 package barion
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
-	"github.com/go-resty/resty/v2"
-	"github.com/jarcoal/httpmock"
-	"golang.org/x/net/context"
+	"github.com/shopspring/decimal"
 )
 
-func TestPaymentRequestError(t *testing.T) {
-	c := resty.New()
-	//c.SetDebug(true)
-	httpmock.ActivateNonDefault(c.GetClient())
-	defer httpmock.DeactivateAndReset()
-
-	client := NewClient("http://localhost", "XXX", c)
-	response := httpmock.NewStringResponse(501, `
-			{
-			  "Errors": [
-			    {
-			      "ErrorCode": "NotExistingPaymentId",
-			      "Title": "The given payment id is invalid",
-			      "Description": "The given payment id(510bbd38-08c9-40b9-9e21-c6f6cb9eb4f1) is invalid!",
-			      "EndPoint": "https://api.barion.com/v2/Payment/GetPaymentState?POSKey=5b65f8f7a5f4405bb19495383dcf170a&PaymentId=510bbd3808c940b99e21c6f6cb9eb4f1",
-			      "AuthData": "shop@example.com",
-			      "HappenedAt": "2017-02-06T09:48:13.7694921Z"
-			    }
-			  ]
-			}
-		`)
-	response.Header.Set("content-type", "application/json")
-	httpmock.RegisterResponder("POST", "http://localhost/Payment/Start", httpmock.ResponderFromResponse(response))
-	res, err := client.PaymentRequest(context.Background(), &PaymentRequest{})
-	if err == nil {
-		t.Fatalf("Should be err")
-	}
-	if res != nil {
-		t.Fatalf("There shouldn't be a response")
-	}
+type recordedRequest struct {
+	method string
+	path   string
+	posKey string
+	body   map[string]any
 }
 
-func TestPaymentRequestSuccess(t *testing.T) {
-	c := resty.New()
-	// c.SetDebug(true)
-	httpmock.ActivateNonDefault(c.GetClient())
-	defer httpmock.DeactivateAndReset()
-
-	client := NewClient("http://localhost", "xxx", c)
-	response := httpmock.NewStringResponse(200, `
-		{
-		  "PaymentId": "31dfdaff269e4aa0b7a12e1c0cc2f933",
-		  "PaymentRequestId": "EXMPLSHOP-PM-001",
-		  "Status": "Prepared",
-		  "QRUrl": "https://api.barion.com/qr/generate?paymentId=31dfdaff-269e-4aa0-b7a1-2e1c0cc2f933&size=Large",
-		  "Transactions": [
-		    {
-		      "POSTransactionId": "EXMPLSHOP-PM-001/TR001",
-		      "TransactionId": "a4ead1d965bd48b3934847504c67ec8c",
-		      "Status": "Prepared",
-		      "Currency": "EUR",
-		      "TransactionTime": "2017-02-03T13:07:10.215",
-		      "RelatedId": null
-		    }
-		  ],
-		  "RecurrenceResult": "None",
-		  "GatewayUrl": "https://secure.barion.com/Pay?Id=31dfdaff269e4aa0b7a12e1c0cc2f933",
-		  "RedirectUrl": "https://webshop.example.com/Redirect?paymentId=31dfdaff269e4aa0b7a12e1c0cc2f933",
-		  "CallbackUrls": "https://webshop.example.com/blank.html?paymentId=31dfdaff269e4aa0b7a12e1c0cc2f933",
-		  "Errors": []
+// newTestClient returns a client talking to a server that answers every
+// request with the given status and body, and records the last request.
+func newTestClient(t *testing.T, status int, response string) (*Client, *recordedRequest) {
+	t.Helper()
+	recorded := &recordedRequest{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorded.method = r.Method
+		recorded.path = r.URL.Path
+		recorded.posKey = r.Header.Get("x-pos-key")
+		recorded.body = nil
+		if data, _ := io.ReadAll(r.Body); len(data) > 0 {
+			if err := json.Unmarshal(data, &recorded.body); err != nil {
+				t.Errorf("request body is not JSON: %v", err)
+			}
 		}
-		`)
-	response.Header.Set("content-type", "application/json")
-	httpmock.RegisterResponder("POST", "http://localhost/Payment/Start", httpmock.ResponderFromResponse(response))
-	res, err := client.PaymentRequest(context.Background(), &PaymentRequest{})
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, response)
+	}))
+	t.Cleanup(server.Close)
+	return New(server.URL, "test-pos-key", WithHTTPClient(server.Client())), recorded
+}
+
+func TestStartPayment(t *testing.T) {
+	client, recorded := newTestClient(t, http.StatusOK, `{
+		"PaymentId": "31dfdaff269e4aa0b7a12e1c0cc2f933",
+		"PaymentRequestId": "ORDER-1",
+		"Status": "Prepared",
+		"Transactions": [{
+			"POSTransactionId": "ORDER-1/1",
+			"TransactionId": "a4ead1d965bd48b3934847504c67ec8c",
+			"Status": "Prepared",
+			"Currency": "HUF",
+			"TransactionTime": "0001-01-01T00:00:00",
+			"RelatedId": null
+		}],
+		"RecurrenceResult": "None",
+		"ThreeDSAuthClientData": null,
+		"GatewayUrl": "https://secure.test.barion.com/Pay?Id=31dfdaff269e4aa0b7a12e1c0cc2f933",
+		"Errors": []
+	}`)
+
+	response, err := client.StartPayment(context.Background(), &StartRequest{
+		PaymentType:      PaymentTypeImmediate,
+		PaymentWindow:    TimeSpan(30 * time.Minute),
+		GuestCheckout:    true,
+		FundingSources:   []FundingSource{FundingSourceAll},
+		PaymentRequestID: "ORDER-1",
+		RedirectURL:      "https://shop.example.com/done",
+		CallbackURL:      "https://shop.example.com/callback",
+		Locale:           LocaleHU,
+		Currency:         CurrencyHUF,
+		Transactions: []PaymentTransaction{{
+			POSTransactionID: "ORDER-1/1",
+			Payee:            "shop@example.com",
+			Total:            decimal.NewFromInt(37),
+		}},
+	})
 	if err != nil {
-		t.Fatalf("Should not be err")
+		t.Fatal(err)
 	}
-	if res.PaymentID != "31dfdaff269e4aa0b7a12e1c0cc2f933" {
-		t.Fatalf("Paymentid should be given back")
+
+	if recorded.method != http.MethodPost || recorded.path != "/v2/Payment/Start" {
+		t.Errorf("sent %s %s", recorded.method, recorded.path)
 	}
-	if res.GatewayURL != "https://secure.barion.com/Pay?Id=31dfdaff269e4aa0b7a12e1c0cc2f933" {
-		t.Fatalf("GatewayUrl should be given back")
+	if recorded.posKey != "test-pos-key" {
+		t.Errorf("x-pos-key header = %q", recorded.posKey)
+	}
+	if _, inBody := recorded.body["POSKey"]; inBody {
+		t.Error("POS key sent in the request body")
+	}
+	for field, want := range map[string]any{
+		"CallbackUrl":   "https://shop.example.com/callback",
+		"PaymentWindow": "0.00:30:00",
+		"GuestCheckOut": true,
+	} {
+		if recorded.body[field] != want {
+			t.Errorf("%s sent as %v, want %v", field, recorded.body[field], want)
+		}
+	}
+	if _, sent := recorded.body["ReservationPeriod"]; sent {
+		t.Error("unset ReservationPeriod was sent")
+	}
+
+	if response.PaymentID != "31dfdaff269e4aa0b7a12e1c0cc2f933" || response.Status != PaymentStatusPrepared {
+		t.Errorf("unexpected response: %+v", response)
+	}
+	if !strings.HasPrefix(response.GatewayURL, "https://secure.test.barion.com/Pay") {
+		t.Errorf("GatewayURL = %q", response.GatewayURL)
 	}
 }
 
 func TestGetPaymentState(t *testing.T) {
-	c := resty.New()
-	// c.SetDebug(true)
-	httpmock.ActivateNonDefault(c.GetClient())
-	defer httpmock.DeactivateAndReset()
-	client := NewClient("http://localhost", "xxx", c)
-	response := httpmock.NewStringResponse(200, `
-		{"PaymentId":"8a879c1fa4c9ea118bbd001dd8b71cc4","PaymentRequestId":"EXMPLSHOP-PM-001","OrderNumber":null,"POSId":"00000000000000000000000000000000","POSName":"Teszt 91","POSOwnerEmail":"shop@example.com","Status":"Prepared","PaymentType":"Immediate","FundingSource":null,"FundingInformation":null,"AllowedFundingSources":["All"],"GuestCheckout":true,"CreatedAt":"2020-07-19T09:42:14.021Z","ValidUntil":"2020-07-19T10:12:14.021Z","CompletedAt":null,"ReservedUntil":null,"DelayedCaptureUntil":null,"Transactions":[{"TransactionId":"8b879c1fa4c9ea118bbd001dd8b71cc4","POSTransactionId":"EXMPLSHOP-PM-001/TR001","TransactionTime":"2020-07-19T09:42:14.021Z","Total":37.00,"Currency":"HUF","Payer":null,"Payee":{"Name":{"LoginName":"shop@example.com","FirstName":"Miklós","LastName":"Niedermayer","OrganizationName":null},"Email":"shop@example.com"},"Comment":"A brief description of the transaction","Status":"Prepared","TransactionType":"Unspecified","Items":[{"Name":"iPhone 7 smart case","Description":"Durable elegant phone case / matte black","Quantity":1.00,"Unit":"piece","UnitPrice":37.00,"ItemTotal":37.00,"SKU":"EXMPLSHOP/SKU/PHC-01"}],"RelatedId":null,"POSId":"00000000000000000000000000000000","PaymentId":"8a879c1fa4c9ea118bbd001dd8b71cc4"}],"Total":37.00,"SuggestedLocale":"hu-HU","FraudRiskScore":null,"RedirectUrl":"https://example.com/test?paymentId=8a879c1fa4c9ea118bbd001dd8b71cc4","CallbackUrl":null,"Currency":"HUF","Errors":[]}
-	`)
-	response.Header.Set("content-type", "application/json")
-	httpmock.RegisterResponder("GET", "http://localhost/Payment/GetPaymentState", httpmock.ResponderFromResponse(response))
-	res, err := client.GetPaymentState(context.Background(), "8a879c1fa4c9ea118bbd001dd8b71cc4")
+	client, recorded := newTestClient(t, http.StatusOK, `{
+		"PaymentId": "8a879c1fa4c9ea118bbd001dd8b71cc4",
+		"PaymentRequestId": "ORDER-1",
+		"OrderNumber": null,
+		"Status": "Succeeded",
+		"PaymentType": "Immediate",
+		"FundingSource": null,
+		"FundingInformation": {"BankCard": {"MaskedPan": null, "BankCardType": "Unknown"}, "AuthorizationCode": null},
+		"AllowedFundingSources": ["All"],
+		"CreatedAt": "2020-07-19T09:42:14.021Z",
+		"ReservedUntil": null,
+		"Transactions": [{
+			"TransactionId": "8b879c1fa4c9ea118bbd001dd8b71cc4",
+			"POSTransactionId": "ORDER-1/1",
+			"Total": 37.00,
+			"Payer": null,
+			"Payee": {"Name": {"LoginName": "shop@example.com", "OrganizationName": null}, "Email": "shop@example.com"},
+			"Items": [{"Name": "phone case", "Quantity": 1.00, "UnitPrice": 37.00, "ItemTotal": 37.00}],
+			"RelatedId": null
+		}],
+		"Total": 37.00,
+		"Currency": "HUF",
+		"FraudRiskScore": null,
+		"Errors": []
+	}`)
+
+	state, err := client.GetPaymentState(context.Background(), "8a879c1fa4c9ea118bbd001dd8b71cc4")
 	if err != nil {
-		t.Fatalf("Should not be err")
+		t.Fatal(err)
 	}
-	if res.PaymentID != "8a879c1fa4c9ea118bbd001dd8b71cc4" {
-		t.Fatalf("Paymentid should be given back")
+
+	if recorded.method != http.MethodGet || recorded.path != "/v4/payment/8a879c1fa4c9ea118bbd001dd8b71cc4/paymentstate" {
+		t.Errorf("sent %s %s", recorded.method, recorded.path)
+	}
+	if recorded.posKey != "test-pos-key" {
+		t.Errorf("x-pos-key header = %q", recorded.posKey)
+	}
+	if state.Status != PaymentStatusSucceeded || state.PaymentRequestID != "ORDER-1" {
+		t.Errorf("unexpected state: %+v", state)
+	}
+	if len(state.AllowedFundingSources) != 1 || state.AllowedFundingSources[0] != FundingSourceAll {
+		t.Errorf("AllowedFundingSources = %v", state.AllowedFundingSources)
+	}
+	if !state.Total.Equal(decimal.NewFromInt(37)) {
+		t.Errorf("Total = %s", state.Total)
+	}
+	if want := time.Date(2020, 7, 19, 9, 42, 14, 21e6, time.UTC); !state.CreatedAt.Equal(want) {
+		t.Errorf("CreatedAt = %s", state.CreatedAt)
+	}
+	if !state.ReservedUntil.IsZero() {
+		t.Errorf("ReservedUntil = %s", state.ReservedUntil)
+	}
+	if len(state.Transactions) != 1 || state.Transactions[0].Payee.Email != "shop@example.com" {
+		t.Errorf("Transactions = %+v", state.Transactions)
 	}
 }
 
-func TestPaymentRequestKeepsCallbackURL(t *testing.T) {
-	c := resty.New()
-	httpmock.ActivateNonDefault(c.GetClient())
-	defer httpmock.DeactivateAndReset()
+func TestAPIError(t *testing.T) {
+	client, _ := newTestClient(t, http.StatusBadRequest, `{"Errors": [{
+		"ErrorCode": "NotExistingPaymentId",
+		"Title": "The given payment id is invalid",
+		"Description": "The given payment id is invalid!",
+		"AuthData": "secret-pos-key",
+		"EndPoint": "https://api.test.barion.com/v2/Payment/GetPaymentState?POSKey=secret-pos-key"
+	}]}`)
 
-	var sent PaymentRequest
-	httpmock.RegisterResponder("POST", "http://localhost/Payment/Start", func(r *http.Request) (*http.Response, error) {
-		if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
-			return nil, err
+	_, err := client.GetPaymentState(context.Background(), "missing")
+
+	var apiError *APIError
+	if !errors.As(err, &apiError) {
+		t.Fatalf("error is %T, want *APIError", err)
+	}
+	if apiError.StatusCode != http.StatusBadRequest || len(apiError.Errors) != 1 || apiError.Errors[0].ErrorCode != "NotExistingPaymentId" {
+		t.Errorf("unexpected error: %+v", apiError)
+	}
+	if strings.Contains(err.Error(), "secret-pos-key") {
+		t.Errorf("error message leaks the POS key: %s", err)
+	}
+}
+
+func TestAPIErrorWithoutJSONBody(t *testing.T) {
+	client, _ := newTestClient(t, http.StatusTooManyRequests, "<html>429 Too Many Requests</html>")
+
+	_, err := client.GetPaymentState(context.Background(), "any")
+
+	var apiError *APIError
+	if !errors.As(err, &apiError) || apiError.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("error = %v, want *APIError with status 429", err)
+	}
+}
+
+func TestCallbackHandler(t *testing.T) {
+	client, _ := newTestClient(t, http.StatusOK, `{"PaymentId": "8a879c1fa4c9ea118bbd001dd8b71cc4", "Status": "Succeeded"}`)
+
+	tests := []struct {
+		name       string
+		target     string
+		handlerErr error
+		wantStatus int
+		wantCalled bool
+	}{
+		{"handled", "/callback?paymentId=8a879c1fa4c9ea118bbd001dd8b71cc4", nil, http.StatusOK, true},
+		{"handler fails", "/callback?paymentId=8a879c1fa4c9ea118bbd001dd8b71cc4", errors.New("database down"), http.StatusInternalServerError, true},
+		{"missing payment id", "/callback", nil, http.StatusBadRequest, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			called := false
+			handler := client.CallbackHandler(func(_ context.Context, state *PaymentState) error {
+				called = true
+				if state.Status != PaymentStatusSucceeded {
+					t.Errorf("Status = %q", state.Status)
+				}
+				return test.handlerErr
+			})
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, test.target, nil))
+
+			if response.Code != test.wantStatus {
+				t.Errorf("status = %d, want %d", response.Code, test.wantStatus)
+			}
+			if called != test.wantCalled {
+				t.Errorf("handler called = %v, want %v", called, test.wantCalled)
+			}
+		})
+	}
+}
+
+func TestTimeSpan(t *testing.T) {
+	for duration, want := range map[time.Duration]string{
+		30 * time.Minute: "0.00:30:00",
+		4 * time.Hour:    "0.04:00:00",
+		169 * time.Hour:  "7.01:00:00",
+	} {
+		got, err := TimeSpan(duration).MarshalText()
+		if err != nil || string(got) != want {
+			t.Errorf("TimeSpan(%s) = %q, %v; want %q", duration, got, err, want)
 		}
-		return httpmock.NewJsonResponse(200, map[string]string{"PaymentId": "31dfdaff269e4aa0b7a12e1c0cc2f933"})
-	})
-
-	client := NewClient("http://localhost", "xxx", c)
-	_, err := client.PaymentRequest(context.Background(), &PaymentRequest{CallbackURL: "https://shop.example.com/callback"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sent.CallbackURL != "https://shop.example.com/callback" {
-		t.Fatalf("CallbackUrl sent as %q", sent.CallbackURL)
-	}
-}
-
-func TestGetPaymentStateAllowedFundingSources(t *testing.T) {
-	c := resty.New()
-	httpmock.ActivateNonDefault(c.GetClient())
-	defer httpmock.DeactivateAndReset()
-
-	response := httpmock.NewStringResponse(200, `{"PaymentId":"8a879c1fa4c9ea118bbd001dd8b71cc4","AllowedFundingSources":["All"]}`)
-	response.Header.Set("content-type", "application/json")
-	httpmock.RegisterResponder("GET", "http://localhost/Payment/GetPaymentState", httpmock.ResponderFromResponse(response))
-
-	client := NewClient("http://localhost", "xxx", c)
-	res, err := client.GetPaymentState(context.Background(), "8a879c1fa4c9ea118bbd001dd8b71cc4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.AllowedFundingSources == nil || len(*res.AllowedFundingSources) != 1 {
-		t.Fatalf("AllowedFundingSources not decoded: %v", res.AllowedFundingSources)
 	}
 }

@@ -1,90 +1,88 @@
+// Package barion is a client for the Barion payment gateway API.
 package barion
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"log"
-
-	"github.com/go-resty/resty/v2"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
 )
 
-type logger func(...interface{})
+const (
+	SandboxURL = "https://api.test.barion.com"
+	LiveURL    = "https://api.barion.com"
+)
 
-type client struct {
-	poskey  string
-	baseurl string
-	r       *resty.Client
-	logger  logger
+type Client struct {
+	baseURL    string
+	posKey     string
+	httpClient *http.Client
+	logger     *slog.Logger
 }
 
-func NewClient(baseurl string, poskey string, r *resty.Client) *client {
-	r.SetHeader("User-Agent", "github.com/miklosn/go-barion")
-	return &client{
-		r:       r,
-		baseurl: baseurl,
-		poskey:  poskey,
-		logger:  log.Print,
-	}
+type Option func(*Client)
+
+func WithHTTPClient(httpClient *http.Client) Option {
+	return func(c *Client) { c.httpClient = httpClient }
 }
 
-func (c *client) SetLogger(logger logger) {
-	c.logger = logger
+// WithLogger sets the logger used by CallbackHandler. The default is slog.Default.
+func WithLogger(logger *slog.Logger) Option {
+	return func(c *Client) { c.logger = logger }
 }
 
-func (c *client) PaymentRequest(ctx context.Context, request *PaymentRequest) (*PaymentRequestResponse, error) {
-	url := c.baseurl + "/Payment/Start"
-	request.POSKey = c.poskey
-
-	body, err := json.Marshal(request)
-	if err != nil {
-		return nil, err
+// New returns a client for the shop identified by posKey. baseURL is
+// SandboxURL or LiveURL.
+func New(baseURL, posKey string, opts ...Option) *Client {
+	c := &Client{
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		posKey:     posKey,
+		httpClient: http.DefaultClient,
+		logger:     slog.Default(),
 	}
-
-	req := c.r.R()
-	req.SetContext(ctx)
-	req.SetHeader("Content-Type", "application/json")
-	req.SetBody(body)
-	req.SetResult(&PaymentRequestResponse{})
-	req.SetError(&ErrorResponse{})
-
-	res, err := req.Post(url)
-	if err != nil {
-		return nil, fmt.Errorf("Error sending payment request %v: %s", request, err)
+	for _, opt := range opts {
+		opt(c)
 	}
+	return c
+}
 
-	if res.IsError() {
-		if res.Error() != nil {
-			x := res.Error().(*ErrorResponse)
-			x.status = res.Status()
+func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		encoded, err := json.Marshal(in)
+		if err != nil {
+			return err
 		}
-		return nil, fmt.Errorf("Error sending payment request %v: %s", request, res.Error().(*ErrorResponse))
+		body = bytes.NewReader(encoded)
 	}
-	return res.Result().(*PaymentRequestResponse), nil
-}
-
-func (c *client) GetPaymentState(ctx context.Context, PaymentId string) (*PaymentState, error) {
-	url := c.baseurl + "/Payment/GetPaymentState"
-	req := c.r.R()
-	req.SetContext(ctx)
-	req.SetHeader("Content-Type", "application/json")
-	req.SetQueryParam("POSKey", c.poskey)
-	req.SetQueryParam("PaymentId", PaymentId)
-	req.SetResult(PaymentState{})
-	req.SetError(ErrorResponse{})
-	res, err := req.Get(url)
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
-		return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, err)
+		return err
 	}
-	if res.IsError() {
-		if res.Error() != nil {
-			x := res.Error().(*ErrorResponse)
-			x.status = res.Status()
-			return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, res.Error())
-		}
-		return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, &ErrorResponse{
-			status: res.Status(),
-		})
+	req.Header.Set("x-pos-key", c.posKey)
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	return res.Result().(*PaymentState), nil
+
+	res, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	if err != nil {
+		return err
+	}
+
+	// Error bodies are not always JSON (the gateway's proxy answers 429 with
+	// HTML), so a failed decode here just leaves the error list empty.
+	var envelope struct{ Errors []ErrorDetail }
+	_ = json.Unmarshal(data, &envelope)
+	if res.StatusCode >= 300 || len(envelope.Errors) > 0 {
+		return &APIError{StatusCode: res.StatusCode, Errors: envelope.Errors}
+	}
+	return json.Unmarshal(data, out)
 }
