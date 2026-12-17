@@ -37,13 +37,13 @@ type FundingInformation struct {
 
 type PaymentState struct {
 	PaymentID             string `json:"PaymentId"`
-	PaymentRequestID      string `json:"PaymentRequestId`
+	PaymentRequestID      string `json:"PaymentRequestId"`
 	POSId                 string
 	POSName               string
 	POSOwnerEmail         string
 	Status                PaymentStatus
 	PaymentType           PaymentType
-	AllowedFundingSources *[]FundingSource `json:"FundingSources,omitempty"`
+	AllowedFundingSources *[]FundingSource `json:"AllowedFundingSources,omitempty"`
 	FundingSource         *FundingSource
 	FundingInformation    *FundingInformation
 	GuestCheckout         bool

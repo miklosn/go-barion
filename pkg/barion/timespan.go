@@ -13,7 +13,6 @@ func (t TimeSpan) MarshalText() (text []byte, err error) {
 	tt := time.Time{}
 	tt = tt.Add(time.Duration(t))
 	days := fmt.Sprint(int(time.Duration(t).Hours() / 24))
-	fmt.Println(days)
 	timestamp := tt.Format("15:04:05")
 	return []byte(days + "." + timestamp), nil
 }

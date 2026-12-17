@@ -35,7 +35,6 @@ func (c *client) SetLogger(logger logger) {
 func (c *client) PaymentRequest(ctx context.Context, request *PaymentRequest) (*PaymentRequestResponse, error) {
 	url := c.baseurl + "/Payment/Start"
 	request.POSKey = c.poskey
-	request.CallbackURL = "https://example.com/callback"
 
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -75,15 +74,15 @@ func (c *client) GetPaymentState(ctx context.Context, PaymentId string) (*Paymen
 	req.SetError(ErrorResponse{})
 	res, err := req.Get(url)
 	if err != nil {
-		return nil, fmt.Errorf("1Error getting payment state for payment id %s: %v", PaymentId, err)
+		return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, err)
 	}
 	if res.IsError() {
 		if res.Error() != nil {
 			x := res.Error().(*ErrorResponse)
 			x.status = res.Status()
-			return nil, fmt.Errorf("2Error getting payment state for payment id %s: %v", PaymentId, res.Error())
+			return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, res.Error())
 		}
-		return nil, fmt.Errorf("3Error getting payment state for payment id %s: %v", PaymentId, &ErrorResponse{
+		return nil, fmt.Errorf("error getting payment state for payment id %s: %v", PaymentId, &ErrorResponse{
 			status: res.Status(),
 		})
 	}
