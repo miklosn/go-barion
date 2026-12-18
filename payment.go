@@ -160,7 +160,7 @@ type PaymentState struct {
 	POSOwnerCountry       string
 	Status                PaymentStatus
 	PaymentType           PaymentType
-	PaymentMethod         string
+	PaymentMethod         PaymentMethod
 	AllowedFundingSources []FundingSource
 	FundingSource         FundingSource
 	FundingInformation    FundingInformation

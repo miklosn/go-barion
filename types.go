@@ -39,6 +39,18 @@ const (
 	FundingSourceBankTransfer FundingSource = "BankTransfer"
 )
 
+type PaymentMethod string
+
+const (
+	PaymentMethodUnknown      PaymentMethod = "Unknown"
+	PaymentMethodBarionWallet PaymentMethod = "BarionWallet"
+	PaymentMethodBankCard     PaymentMethod = "BankCard"
+	PaymentMethodGooglePay    PaymentMethod = "GooglePay"
+	PaymentMethodApplePay     PaymentMethod = "ApplePay"
+	PaymentMethodOpenBanking  PaymentMethod = "OpenBanking"
+	PaymentMethodOther        PaymentMethod = "Other"
+)
+
 type Currency string
 
 const (
