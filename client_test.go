@@ -217,6 +217,8 @@ func TestCallbackHandler(t *testing.T) {
 		{"handled", "/callback?paymentId=8a879c1fa4c9ea118bbd001dd8b71cc4", nil, http.StatusOK, true},
 		{"handler fails", "/callback?paymentId=8a879c1fa4c9ea118bbd001dd8b71cc4", errors.New("database down"), http.StatusInternalServerError, true},
 		{"missing payment id", "/callback", nil, http.StatusBadRequest, false},
+		{"malformed payment id", "/callback?paymentId=../../v2/Accounts", nil, http.StatusBadRequest, false},
+		{"dashed payment id", "/callback?paymentId=8a879c1f-a4c9-ea11-8bbd-001dd8b71cc4", nil, http.StatusOK, true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
