@@ -54,7 +54,7 @@ func main() {
 	if posKey == "" || payee == "" {
 		log.Fatal("set BARION_POS_KEY and BARION_PAYEE (the sandbox shop owner's e-mail address)")
 	}
-	addr := envOr("SANDBOX_ADDR", "localhost:8080")
+	addr := envOr("SANDBOX_ADDR", "localhost:8765")
 	a := &app{
 		client:  barion.New(barion.SandboxURL, posKey),
 		payee:   payee,

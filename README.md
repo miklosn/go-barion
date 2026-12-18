@@ -24,6 +24,17 @@ http.Handle("/barion/callback", client.CallbackHandler(func(ctx context.Context,
 
 Supported calls: `StartPayment`, `GetPaymentState`, `Capture`, `CancelAuthorization`, `FinishReservation`, `Refund` and `CompletePayment`. Wallet, payout and shop management endpoints are not covered.
 
+## Two-step payments
+
+`PaymentTypeImmediate` charges the payer at once. The other two types hold the money until the shop decides:
+
+| | `PaymentTypeReservation` | `PaymentTypeDelayedCapture` |
+|---|---|---|
+| After the payer pays | charged, held by Barion (`Reserved`) | card authorized only (`Authorized`) |
+| Take the money | `FinishReservation` | `Capture` |
+| Give it up | finish with a smaller amount | `CancelAuthorization` |
+| Window | `ReservationPeriod`, up to a year | `DelayedCapturePeriod`, up to 7 days (21 for Hungarian shops) |
+
 ## Callbacks
 
 Barion calls the `CallbackURL` of a payment whenever its state changes, passing only the payment id. `CallbackHandler` fetches the payment's state and hands it to your function. If your function returns an error the handler answers 500, so Barion sends the callback again; make the function safe to run more than once.
@@ -57,6 +68,6 @@ BARION_POS_KEY=... BARION_PAYEE=shop-owner@example.com go test -run TestSandbox 
 BARION_POS_KEY=... BARION_PAYEE=shop-owner@example.com go run ./sandbox
 ```
 
-It listens on `localhost:8080` (`SANDBOX_ADDR`). Barion can only deliver callbacks to a public address; set `SANDBOX_URL` to a tunnel pointing at the app to see them.
+It listens on `localhost:8765` (`SANDBOX_ADDR`). Barion can only deliver callbacks to a public address; set `SANDBOX_URL` to a tunnel pointing at the app to see them.
 
 Keep the POS key out of source control; pass it in from the environment or a secret manager.
