@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 )
 
 const (
@@ -25,6 +26,8 @@ type Client struct {
 
 type Option func(*Client)
 
+// WithHTTPClient replaces the default HTTP client, which gives up on a
+// request after 30 seconds.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.httpClient = httpClient }
 }
@@ -40,7 +43,7 @@ func New(baseURL, posKey string, opts ...Option) *Client {
 	c := &Client{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		posKey:     posKey,
-		httpClient: http.DefaultClient,
+		httpClient: &http.Client{Timeout: 30 * time.Second},
 		logger:     slog.Default(),
 	}
 	for _, opt := range opts {
