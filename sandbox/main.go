@@ -181,7 +181,9 @@ func (a *app) act(w http.ResponseWriter, r *http.Request) {
 	redirect(w, r, "/payment/"+url.PathEscape(id), message)
 }
 
-// run applies action to the full amount of every shop transaction of the payment.
+// run applies action to the full amount of every transaction the shop started.
+// Fees have no POS transaction id and refunds point at the transaction they
+// refund, so both are skipped.
 func (a *app) run(ctx context.Context, id, action string) (string, error) {
 	a.mu.Lock()
 	state := a.states[id]
@@ -193,7 +195,7 @@ func (a *app) run(ctx context.Context, id, action string) (string, error) {
 	var toFinish []barion.TransactionToFinish
 	var toRefund []barion.TransactionToRefund
 	for _, t := range state.Transactions {
-		if t.POSTransactionID == "" {
+		if t.POSTransactionID == "" || t.RelatedID != "" {
 			continue
 		}
 		toFinish = append(toFinish, barion.TransactionToFinish{TransactionID: t.TransactionID, Total: t.Total})
